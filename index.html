@@ -182,6 +182,12 @@
 
         <!-- Tombol Materi & Suara -->
         <div class="flex items-center gap-2">
+          <span
+            id="student-label"
+            class="hidden sm:inline text-xs text-slate-300 bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-2"
+          >
+            Siswa: -
+          </span>
           <button
             onclick="openTheoryModal()"
             class="px-3 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/40 border border-indigo-500/50 text-indigo-300 text-xs sm:text-sm font-semibold flex items-center gap-2 transition"
@@ -555,6 +561,54 @@
       </div>
     </div>
 
+    <!-- MODAL IDENTITAS SISWA: ID yang sama menghasilkan peta yang sama -->
+    <div
+      id="student-login-modal"
+      class="fixed inset-0 z-[60] bg-slate-950/95 backdrop-blur-sm flex items-center justify-center p-4"
+    >
+      <div
+        class="bg-slate-900 border border-sky-500/40 rounded-3xl max-w-md w-full p-6 shadow-2xl"
+      >
+        <div
+          class="w-14 h-14 rounded-2xl bg-sky-500/20 border border-sky-500/40 text-sky-300 flex items-center justify-center text-2xl mb-4"
+        >
+          <i class="fa-solid fa-user-astronaut"></i>
+        </div>
+        <h2 class="text-2xl font-bold text-white">Identitas Petualang</h2>
+        <p class="text-sm text-slate-300 mt-2 leading-relaxed">
+          Masukkan NIS atau ID siswa. ID yang sama akan mendapatkan susunan peta
+          yang sama, meskipun dibuka dari perangkat berbeda.
+        </p>
+        <label
+          for="student-id-input"
+          class="block text-xs font-bold text-slate-400 uppercase tracking-wider mt-5 mb-2"
+          >NIS / ID Siswa</label
+        >
+        <input
+          id="student-id-input"
+          type="text"
+          maxlength="40"
+          autocomplete="off"
+          placeholder="Contoh: 10245"
+          class="w-full bg-slate-950 border border-slate-700 focus:border-sky-400 focus:outline-none rounded-xl px-4 py-3 text-white"
+          onkeydown="if (event.key === 'Enter') startGameForStudent();"
+        />
+        <p id="student-login-error" class="hidden text-xs text-rose-400 mt-2">
+          Masukkan ID siswa terlebih dahulu.
+        </p>
+        <button
+          onclick="startGameForStudent()"
+          class="w-full mt-4 py-3 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white font-bold text-sm shadow-lg shadow-sky-500/20"
+        >
+          Mulai Petualangan <i class="fa-solid fa-rocket ml-1"></i>
+        </button>
+        <p class="text-[11px] text-slate-500 mt-3">
+          Catatan: peta dibuat berdasarkan ID. Progres permainan tersimpan di
+          browser/perangkat ini, bukan tersinkron otomatis ke perangkat lain.
+        </p>
+      </div>
+    </div>
+
     <script>
       /**
        * ============================================================================
@@ -668,7 +722,7 @@
        *
        * Arah Robot (dir): 0 = Atas (Utara), 1 = Kanan (Timur), 2 = Bawah (Selatan), 3 = Kiri (Barat)
        */
-      const LEVELS = [
+      const LEVEL_TEMPLATES = [
         {
           id: 1,
           title: "Sekuensial Dasar",
@@ -825,6 +879,184 @@
         },
       ];
 
+      // LEVELS akan dibentuk setelah siswa memasukkan ID.
+      let LEVELS = [];
+      let studentId = "";
+
+      /**
+       * Random generator berbasis seed.
+       * ID siswa yang sama selalu menghasilkan peta yang sama.
+       */
+      function createSeededRandom(seedText) {
+        let seed = 2166136261;
+        for (let i = 0; i < seedText.length; i++) {
+          seed ^= seedText.charCodeAt(i);
+          seed = Math.imul(seed, 16777619);
+        }
+        return function () {
+          seed += 0x6d2b79f5;
+          let t = seed;
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function shuffleWithRandom(items, random) {
+        const result = [...items];
+        for (let i = result.length - 1; i > 0; i--) {
+          const j = Math.floor(random() * (i + 1));
+          [result[i], result[j]] = [result[j], result[i]];
+        }
+        return result;
+      }
+
+      // Temukan satu jalur valid. Untuk level berkunci, pintu hanya bisa dilewati
+      // setelah robot mengambil kunci.
+      function findSafeRoute(level) {
+        const queue = [
+          {
+            x: level.start.x,
+            y: level.start.y,
+            hasKey: false,
+            path: [`${level.start.x},${level.start.y}`],
+          },
+        ];
+        const visited = new Set();
+
+        while (queue.length) {
+          const current = queue.shift();
+          const stateKey = `${current.x},${current.y},${current.hasKey}`;
+          if (visited.has(stateKey)) continue;
+          visited.add(stateKey);
+
+          if (level.map[current.y][current.x] === 2) {
+            return new Set(current.path);
+          }
+
+          const directions = [
+            [0, -1],
+            [1, 0],
+            [0, 1],
+            [-1, 0],
+          ];
+
+          for (const [dx, dy] of directions) {
+            const nx = current.x + dx;
+            const ny = current.y + dy;
+            if (
+              nx < 0 ||
+              ny < 0 ||
+              nx >= level.gridSize ||
+              ny >= level.gridSize
+            )
+              continue;
+
+            const tile = level.map[ny][nx];
+            if (tile === 1) continue;
+            if (tile === 4 && !current.hasKey) continue;
+
+            const nextHasKey = current.hasKey || tile === 3;
+            const nextKey = `${nx},${ny},${nextHasKey}`;
+            if (visited.has(nextKey)) continue;
+
+            queue.push({
+              x: nx,
+              y: ny,
+              hasKey: nextHasKey,
+              path: [...current.path, `${nx},${ny}`],
+            });
+          }
+        }
+        return new Set();
+      }
+
+      function rotateLevelClockwise(level) {
+        const n = level.gridSize;
+        const rotatedMap = Array.from({ length: n }, () => Array(n).fill(0));
+
+        for (let y = 0; y < n; y++) {
+          for (let x = 0; x < n; x++) {
+            rotatedMap[x][n - 1 - y] = level.map[y][x];
+          }
+        }
+
+        return {
+          ...level,
+          map: rotatedMap,
+          start: {
+            x: n - 1 - level.start.y,
+            y: level.start.x,
+            dir: (level.start.dir + 1) % 4,
+          },
+        };
+      }
+
+      function createPersonalizedLevels(studentCode) {
+        const random = createSeededRandom(studentCode.trim().toLowerCase());
+        return LEVEL_TEMPLATES.map((template) => {
+          // Salin data agar template asli tidak ikut berubah.
+          let level = {
+            ...template,
+            start: { ...template.start },
+            map: template.map.map((row) => [...row]),
+            availableBlocks: [...template.availableBlocks],
+            theory: { ...template.theory },
+          };
+
+          // Rotasi 0, 90, 180, atau 270 derajat. Rotasi menjaga hubungan
+          // belok kiri/kanan dan urutan solusi tetap sama.
+          const rotationCount = Math.floor(random() * 4);
+          for (let i = 0; i < rotationCount; i++) {
+            level = rotateLevelClockwise(level);
+          }
+
+          // Tambahkan rintangan opsional di petak yang tidak dibutuhkan oleh
+          // satu jalur solusi. Level 4-5 juga boleh mendapat rintangan tambahan,
+          // tetapi petak yang bersebelahan dengan jalur solusi dihindari agar
+          // logika sensor tidak berubah.
+          const safeRoute = findSafeRoute(level);
+          const candidates = [];
+
+          for (let y = 0; y < level.gridSize; y++) {
+            for (let x = 0; x < level.gridSize; x++) {
+              if (level.map[y][x] !== 0) continue;
+              if (safeRoute.has(`${x},${y}`)) continue;
+              if (x === level.start.x && y === level.start.y) continue;
+
+              let adjacentToRoute = false;
+              for (const [dx, dy] of [
+                [0, -1],
+                [1, 0],
+                [0, 1],
+                [-1, 0],
+              ]) {
+                if (safeRoute.has(`${x + dx},${y + dy}`)) {
+                  adjacentToRoute = true;
+                  break;
+                }
+              }
+              if (!adjacentToRoute) candidates.push({ x, y });
+            }
+          }
+
+          const shuffledCandidates = shuffleWithRandom(candidates, random);
+          const maxExtraWalls = level.id <= 2 ? 3 : level.id === 3 ? 1 : 1;
+          const wallCount = Math.min(
+            shuffledCandidates.length,
+            Math.floor(random() * (maxExtraWalls + 1)),
+          );
+
+          for (let i = 0; i < wallCount; i++) {
+            const cell = shuffledCandidates[i];
+            level.map[cell.y][cell.x] = 1;
+          }
+
+          level.mapVariant = `${rotationCount * 90}°-${wallCount}`;
+          return level;
+        });
+      }
+
       /**
        * Definisi Tampilan & Metadata Setiap Tipe Blok Kode
        */
@@ -892,8 +1124,60 @@
        * ============================================================================
        */
       let currentLevelIdx = 0;
-      let completedLevels = {}; // Menyimpan skor bintang per level { 0: 3, 1: 2, ... }
+      let completedLevels = {};
       let userBlocks = []; // Array berisi string ID blok yang dipilih pemain
+
+      function getProgressStorageKey() {
+        return `robo_petualang_progress_${studentId.trim().toLowerCase()}`;
+      }
+
+      function loadStudentProgress() {
+        try {
+          completedLevels =
+            JSON.parse(localStorage.getItem(getProgressStorageKey()) || "{}") ||
+            {};
+        } catch (error) {
+          completedLevels = {};
+        }
+      }
+
+      function saveStudentProgress() {
+        try {
+          localStorage.setItem(
+            getProgressStorageKey(),
+            JSON.stringify(completedLevels),
+          );
+        } catch (error) {
+          console.warn("Progres tidak dapat disimpan di browser ini:", error);
+        }
+      }
+
+      function startGameForStudent() {
+        const input = document.getElementById("student-id-input");
+        const value = (input.value || "").trim();
+        const error = document.getElementById("student-login-error");
+
+        if (!value) {
+          error.classList.remove("hidden");
+          input.focus();
+          return;
+        }
+
+        studentId = value;
+        try {
+          localStorage.setItem("robo_petualang_last_student", studentId);
+        } catch (e) {}
+
+        LEVELS = createPersonalizedLevels(studentId);
+        loadStudentProgress();
+
+        document.getElementById("student-label").textContent =
+          `Siswa: ${studentId}`;
+        document.getElementById("student-login-modal").classList.add("hidden");
+
+        renderLevelSelector();
+        loadLevel(0, true);
+      }
 
       // State Simulasi Robot
       let robotState = { x: 0, y: 0, dir: 1, hasKey: false };
@@ -910,8 +1194,21 @@
        * ============================================================================
        */
       window.onload = function () {
-        renderLevelSelector();
-        loadLevel(0, true);
+        const params = new URLSearchParams(window.location.search);
+        let rememberedId = "";
+        try {
+          rememberedId =
+            localStorage.getItem("robo_petualang_last_student") || "";
+        } catch (e) {}
+
+        const queryId = params.get("student") || "";
+        document.getElementById("student-id-input").value =
+          queryId || rememberedId;
+        // Tetap tampilkan layar identitas agar siswa dapat memastikan/mengganti ID.
+        document
+          .getElementById("student-login-modal")
+          .classList.remove("hidden");
+        document.getElementById("student-id-input").focus();
       };
 
       function renderLevelSelector() {
@@ -959,7 +1256,8 @@
         // Update teks informasi level
         document.getElementById("level-badge").textContent = lvl.badge;
         document.getElementById("level-title").textContent = lvl.title;
-        document.getElementById("level-desc").textContent = lvl.desc;
+        document.getElementById("level-desc").textContent =
+          `${lvl.desc} (Varian peta: ${lvl.mapVariant || "standar"})`;
         document.getElementById("optimal-blocks-text").textContent =
           lvl.optimalBlocks;
 
@@ -1605,6 +1903,7 @@
         ) {
           completedLevels[currentLevelIdx] = earnedStars;
         }
+        saveStudentProgress();
         renderLevelSelector();
 
         // Render bintang di modal
